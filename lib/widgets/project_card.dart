@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:myportofolio_mobile/screens/education_form.dart';
+import 'package:myportofolio_mobile/screens/education_list_screen.dart';
 import 'package:myportofolio_mobile/screens/menu.dart';
 import 'package:myportofolio_mobile/screens/project_form.dart';
 import 'package:myportofolio_mobile/screens/project_list_screen.dart';
@@ -55,6 +56,8 @@ class ItemCard extends StatelessWidget {
         _open(context, const ProjectListScreen());
       case 'Tambah Proyek':
         await _openProtected(context, const ProjectFormPage());
+      case 'Lihat Education':
+        _open(context, const EducationListScreen());
       case 'Tambah Education':
         await _openProtected(context, const EducationFormPage());
       case 'Logout':
