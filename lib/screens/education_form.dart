@@ -1,6 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:myportofolio_mobile/models/education.dart';
+import 'package:myportofolio_mobile/screens/education_list_screen.dart';
+import 'package:myportofolio_mobile/services/api_client.dart';
+import 'package:myportofolio_mobile/services/auth_state.dart';
+import 'package:myportofolio_mobile/widgets/auth_guard.dart';
 import 'package:myportofolio_mobile/widgets/left_drawer.dart';
+import 'package:provider/provider.dart';
 
 /// Halaman formulir untuk menambahkan riwayat pendidikan (Education).
 ///
@@ -10,6 +16,9 @@ import 'package:myportofolio_mobile/widgets/left_drawer.dart';
 /// - `major`       : CharField(max_length=100), boleh kosong
 /// - `start_year`  : PositiveIntegerField, wajib
 /// - `end_year`    : PositiveIntegerField, boleh kosong (masih berlangsung)
+///
+/// Tugas 9: tombol Simpan mengirim `POST /api/v1/education/` dengan
+/// header `Authorization: Token <key>` dari [AuthState].
 ///
 /// Dibuat sebagai [StatefulWidget] karena isi formulir berubah-ubah
 /// mengikuti input pengguna.
@@ -32,23 +41,16 @@ class _EducationFormPageState extends State<EducationFormPage> {
   static const int _minYear = 1950;
   final int _currentYear = DateTime.now().year;
 
-  // Pilihan jenjang, sama dengan LEVEL_CHOICES di model Django.
-  static const List<String> _levels = [
-    'SD',
-    'SMP',
-    'SMA/SMK',
-    'D3',
-    'S1',
-    'S2',
-  ];
-
   // Variabel penyimpan isi setiap field.
   String _institution = "";
-  String _level = "S1"; // default sama dengan model Django
+  // Disimpan sebagai KODE ('s1'), karena itulah yang diterima API Django.
+  // Teks yang tampil di dropdown diambil dari Education.levelChoices.
+  String _level = 's1'; // default sama dengan model Django
   String _major = "";
   String _startYear = "";
   String _endYear = "";
   bool _isOngoing = false; // true = masih menempuh, end_year dikosongkan
+  bool _isSubmitting = false; // true selama request POST berjalan
 
   // ------------------------------------------------------------------
   // Validator. Dipisah dari build() agar aturan validasi mudah dibaca.
@@ -120,14 +122,63 @@ class _EducationFormPageState extends State<EducationFormPage> {
   // Aksi tombol
   // ------------------------------------------------------------------
 
-  /// Dipanggil saat tombol Simpan ditekan. Dialog ringkasan hanya muncul
-  /// jika semua validator mengembalikan null (lolos validasi).
-  void _onSave() {
+  /// Dipanggil saat tombol Simpan ditekan.
+  ///
+  /// Urutan: validasi lokal -> pastikan login -> POST ke Django ->
+  /// tampilkan hasil. Error dari server ditangani lewat [ApiException].
+  Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
 
-    showDialog(
+    final allowed = await ensureLoggedIn(context);
+    if (!allowed || !mounted) return;
+
+    // Ambil semua dari context sebelum await berikutnya.
+    final auth = context.read<AuthState>();
+    final api = context.read<ApiClient>();
+    final messenger = ScaffoldMessenger.of(context);
+    final token = auth.token;
+    if (token == null) return;
+
+    final newEducation = Education(
+      institution: _institution.trim(),
+      level: _level,
+      major: _major.trim(),
+      startYear: int.parse(_startYear.trim()),
+      endYear: _isOngoing ? null : int.parse(_endYear.trim()),
+    );
+
+    setState(() => _isSubmitting = true);
+    try {
+      final created = await api.createEducation(newEducation, token: token);
+      if (!mounted) return;
+      await _showSuccessDialog(created);
+    } on ApiException catch (e) {
+      if (e.statusCode == 401) {
+        // Token sudah tidak berlaku (mis. dihapus lewat Django Admin):
+        // hapus sesi lokal, lalu minta login lagi.
+        auth.clearSession();
+        messenger.showSnackBar(SnackBar(content: Text(e.friendlyMessage)));
+        if (mounted) await ensureLoggedIn(context);
+      } else {
+        // 400 (validasi server) atau 403 (bukan pemilik portofolio).
+        messenger.showSnackBar(
+          SnackBar(content: Text('Gagal menyimpan: ${e.friendlyMessage}')),
+        );
+      }
+    } on Exception catch (e) {
+      // Server mati / URL salah / diblokir CORS.
+      messenger.showSnackBar(SnackBar(content: Text(describeError(e))));
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  /// Dialog konfirmasi berisi data yang SUDAH tersimpan di Django
+  /// (diambil dari balasan server, bukan dari isi formulir).
+  Future<void> _showSuccessDialog(Education created) {
+    return showDialog<void>(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) {
         return AlertDialog(
           title: const Text('Riwayat pendidikan tersimpan!'),
           content: SingleChildScrollView(
@@ -135,27 +186,38 @@ class _EducationFormPageState extends State<EducationFormPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                _SummaryRow(label: 'Institusi', value: _institution.trim()),
-                _SummaryRow(label: 'Jenjang', value: _level),
+                _SummaryRow(label: 'Institusi', value: created.institution),
+                _SummaryRow(label: 'Jenjang', value: created.levelLabel),
                 _SummaryRow(
                   label: 'Jurusan',
-                  value: _major.trim().isEmpty ? '-' : _major.trim(),
+                  value: created.major.isEmpty ? '-' : created.major,
                 ),
-                _SummaryRow(label: 'Tahun mulai', value: _startYear.trim()),
-                _SummaryRow(
-                  label: 'Tahun selesai',
-                  value: _isOngoing ? 'Masih berlangsung' : _endYear.trim(),
-                ),
+                _SummaryRow(label: 'Periode', value: created.period),
+                _SummaryRow(label: 'ID di Django', value: '${created.id}'),
               ],
             ),
           ),
           actions: [
             TextButton(
               onPressed: () {
-                Navigator.pop(context); // tutup dialog, kembali ke formulir
+                Navigator.pop(dialogContext); // tutup dialog
                 _resetForm();
               },
-              child: const Text('OK'),
+              child: const Text('Tambah lagi'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                // Buka daftar baru (GET ulang -> entri baru langsung muncul).
+                Navigator.pushAndRemoveUntil(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const EducationListScreen(),
+                  ),
+                  (route) => route.isFirst,
+                );
+              },
+              child: const Text('Lihat daftar'),
             ),
           ],
         );
@@ -241,11 +303,11 @@ class _EducationFormPageState extends State<EducationFormPage> {
                       Icons.school,
                     ),
                     initialValue: _level,
-                    items: _levels
+                    items: Education.levelChoices.entries
                         .map(
-                          (level) => DropdownMenuItem(
-                            value: level,
-                            child: Text(level),
+                          (entry) => DropdownMenuItem(
+                            value: entry.key, // dikirim ke API: 's1'
+                            child: Text(entry.value), // tampil: 'S1'
                           ),
                         )
                         .toList(),
@@ -336,8 +398,15 @@ class _EducationFormPageState extends State<EducationFormPage> {
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
-                    onPressed: _onSave,
-                    icon: const Icon(Icons.save),
+                    // Nonaktif selama POST berjalan agar tidak terkirim dua kali.
+                    onPressed: _isSubmitting ? null : _submit,
+                    icon: _isSubmitting
+                        ? const SizedBox(
+                            height: 18,
+                            width: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save),
                     label: const Text("Simpan"),
                   ),
                 ],

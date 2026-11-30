@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:myportofolio_mobile/config.dart';
+import 'package:myportofolio_mobile/models/education.dart';
 import 'package:myportofolio_mobile/models/project.dart';
 
 /// Dilempar ketika server membalas dengan status di luar 2xx.
@@ -144,6 +145,51 @@ class ApiClient {
     );
     _ensureSuccess(response);
     return Project.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+  }
+
+  // --------------------------- Education ---------------------------
+  // Tugas 9: endpoint DRF dari Tugas 6 (/api/v1/education/).
+
+  /// GET publik. [query] opsional untuk pencarian `?q=` (institusi/jurusan).
+  Future<List<Education>> getEducations({String query = ''}) async {
+    final uri = _uri('/api/v1/education/').replace(
+      queryParameters: query.trim().isEmpty ? null : {'q': query.trim()},
+    );
+    final response = await _client.get(
+      uri,
+      headers: const {'Accept': 'application/json'},
+    );
+    _ensureSuccess(response);
+
+    final decoded = jsonDecode(response.body) as List<dynamic>;
+    return decoded
+        .map((item) => Education.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// POST terautentikasi (hanya pemilik/superuser yang diizinkan server).
+  Future<Education> createEducation(
+    Education education, {
+    required String token,
+  }) async {
+    final response = await _client.post(
+      _uri('/api/v1/education/'),
+      headers: _authHeaders(token),
+      body: jsonEncode(education.toJson()),
+    );
+    _ensureSuccess(response);
+    return Education.fromJson(
+      jsonDecode(response.body) as Map<String, dynamic>,
+    );
+  }
+
+  /// Fitur ekstra: DELETE terautentikasi (balasan 204, body kosong).
+  Future<void> deleteEducation(int id, {required String token}) async {
+    final response = await _client.delete(
+      _uri('/api/v1/education/$id/'),
+      headers: _authHeaders(token),
+    );
+    _ensureSuccess(response);
   }
 
   // ----------------------------- Helper -----------------------------
